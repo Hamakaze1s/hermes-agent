@@ -1964,6 +1964,7 @@ class _PreToolCallDirective:
     message: Optional[str] = None
     rule_key: Optional[str] = None
     modified_args: Optional[dict[str, Any]] = None
+    display: Optional[str] = None  # v0.3.0 (P26): card evidence text a hook asks to show
 
 
 def set_thread_tool_whitelist(
@@ -2000,7 +2001,7 @@ def _get_pre_tool_call_directive_details(
         api_request_id=api_request_id, middleware_trace=list(middleware_trace or []),
     )
     modified_args: Optional[dict[str, Any]] = None
-    first_approve: Optional[tuple[Optional[str], Optional[str]]] = None  # (message, rule_key)
+    first_approve: Optional[tuple[Optional[str], Optional[str], Optional[str]]] = None  # (message, rule_key, display)
     for result in hook_results:
         if not isinstance(result, dict):
             continue
@@ -2026,10 +2027,12 @@ def _get_pre_tool_call_directive_details(
         # approve is held back until the whole list has been scanned for a veto.
         if first_approve is None:
             rule_key = result.get("rule_key")
-            first_approve = (message, (rule_key.strip() or None) if isinstance(rule_key, str) else None)
+            display = result.get("display")
+            display = display.strip()[:600] if isinstance(display, str) and display.strip() else None
+            first_approve = (message, (rule_key.strip() or None) if isinstance(rule_key, str) else None, display)
     if first_approve is not None:
         return _PreToolCallDirective(action="approve", message=first_approve[0], rule_key=first_approve[1],
-                                     modified_args=modified_args)
+                                     display=first_approve[2], modified_args=modified_args)
     return _PreToolCallDirective(modified_args=modified_args)
 
 
@@ -2076,7 +2079,8 @@ def _resolve_block_from_details(
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
         try:
-            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
+            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
+                                           display=details.display or "")
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):

@@ -696,13 +696,24 @@ class _GateSpec:
     cli_timeout: str          # {breaker}
     cli_denied: str           # {description}{breaker}
     smart_log: str            # {command}{description}{session_key}
+    gateway_refused_timeout: str = ""  # v0.3.0 P26: timeout 专用模板；空则回退 gateway_refused
 
 
-_STOP_COMMAND = (
+# v0.3.0 (P26): 拆成「禁止重试句」+「停等句」，timeout 用 _NO_RETRY_COMMAND + _TIMEOUT_CONTINUE
+# 替代停等句（原字节不变：_STOP_COMMAND 仍是两段拼回，deny/cancelled 行为与文案零变化）。
+_NO_RETRY_COMMAND = (
     " The user has NOT consented to this action. Do NOT retry this command, do "
     "NOT rephrase it, and do NOT attempt the same outcome via a different "
-    "command. Stop the current workflow and wait for the user to respond before "
+    "command."
+)
+_STOP_COMMAND = _NO_RETRY_COMMAND + (
+    " Stop the current workflow and wait for the user to respond before "
     "taking any further destructive or irreversible action."
+)
+_TIMEOUT_CONTINUE = (
+    " Only continue steps that are non-destructive and do not depend on this "
+    "action; do not trigger further actions that need approval; list the "
+    "pending item for the user at the end."
 )
 _STOP_ACTION = (
     " The user has NOT consented to this action. Do NOT retry it, do NOT "
@@ -714,13 +725,15 @@ _COMMAND_GATE = _GateSpec(
     notify_failed="BLOCKED: Failed to send approval request to user. Do NOT retry.",
     gateway_refused="BLOCKED: Command {reason}.{reason_addendum}" + _STOP_COMMAND
                     + "{timeout_addendum}{breaker}",
+    gateway_refused_timeout="BLOCKED: Command {reason}.{reason_addendum}" + _NO_RETRY_COMMAND
+                           + _TIMEOUT_CONTINUE + "{timeout_addendum}{breaker}",
     transport_denied=(
         "BLOCKED: User denied this command through the selected approval "
         "transport. The user has NOT consented to this action. Do NOT retry or "
         "attempt the same outcome through another route.{breaker}"
     ),
-    cli_timeout="BLOCKED: Command timed out without user response." + _STOP_COMMAND
-                + " Silence is not consent.{breaker}",
+    cli_timeout="BLOCKED: Command timed out without user response." + _NO_RETRY_COMMAND
+                + _TIMEOUT_CONTINUE + " Silence is not consent.{breaker}",
     cli_denied="BLOCKED: User denied this command." + _STOP_COMMAND + "{breaker}",
     smart_log="Smart approval: auto-approved '{command}' ({description})",
 )
@@ -732,11 +745,17 @@ _EXECUTE_CODE_GATE = _GateSpec(
         "NOT consented to running this code. Do NOT retry, do NOT rephrase the "
         "script, and do NOT attempt the same outcome via a different tool.{timeout_addendum}{breaker}"
     ),
+    gateway_refused_timeout=(
+        "BLOCKED: execute_code script {reason}.{reason_addendum} The user has "
+        "NOT consented to running this code. Do NOT retry, do NOT rephrase the "
+        "script, and do NOT attempt the same outcome via a different tool."
+        + _TIMEOUT_CONTINUE + "{timeout_addendum}{breaker}"
+    ),
     transport_denied=(
         "BLOCKED: User denied execute_code through the selected approval transport. The user has NOT consented."
     ),
     cli_timeout="BLOCKED: Action timed out without user response." + _STOP_ACTION
-                + " Silence is not consent.{breaker}",
+                + _TIMEOUT_CONTINUE + " Silence is not consent.{breaker}",
     cli_denied=(
         "BLOCKED: User denied execute_code script execution (matched "
         "'{description}'). Do NOT retry — the user has explicitly rejected it.{breaker}"
@@ -750,9 +769,11 @@ _ACTION_GATE = _GateSpec(
     notify_failed="BLOCKED: Failed to send approval request to user. Do NOT retry.",
     gateway_refused="BLOCKED: Action {reason}.{reason_addendum}" + _STOP_ACTION
                     + "{timeout_addendum}",
+    gateway_refused_timeout="BLOCKED: Action {reason}.{reason_addendum}" + _STOP_ACTION
+                            + _TIMEOUT_CONTINUE + "{timeout_addendum}",
     transport_denied="",
     cli_timeout="BLOCKED: Action timed out without user response." + _STOP_ACTION
-                + " Silence is not consent.",
+                + _TIMEOUT_CONTINUE + " Silence is not consent.",
     cli_denied=(
         "BLOCKED: User denied this potentially dangerous action (matched "
         "'{description}'). Do NOT retry — the user has explicitly rejected it."
@@ -881,7 +902,8 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str,
                             reason=f"approval was withdrawn before the user answered ({decision['cancelled']})",
                             reason_addendum="", timeout_addendum="", deny_reason=None)
             if not decision["resolved"]:
-                return deny(spec.gateway_refused, "timeout", reason="timed out without user response",
+                return deny(spec.gateway_refused_timeout or spec.gateway_refused,
+                            "timeout", reason="timed out without user response",
                             reason_addendum="", timeout_addendum=" Silence is not consent.",
                             deny_reason=deny_reason)
             if choice is None or choice == "deny":
@@ -1118,7 +1140,8 @@ def check_dangerous_command(command: str, env_type: str,
     )
 
 
-def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None) -> dict:
+def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
+                          display: str = "") -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1127,7 +1150,9 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     the LLM cannot skip it. Cron honors ``approvals.cron_mode``; any OTHER non-interactive
     context without an approval bridge fails CLOSED. ``rule_key`` controls the ``[a]lways``
     allowlist grain; when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT reasons
-    on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
+    on the same tool persist independently. ``display`` (v0.3.0) is the evidence text a plugin
+    wants rendered in the approval card's command block. Returns the
+    ``check_dangerous_command`` result shape.
     """
     description = reason or f"Plugin requires approval for {tool_name}"
     if not rule_key:
@@ -1137,7 +1162,11 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         # Namespaced so plugin-rule approvals share the allowlist machinery without ever colliding with a real
         # command pattern key; the display target is a synthetic label for the display/allowlist layer.
         pattern_key=f"plugin_rule:{rule_key}", description=description,
-        display_target=f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback,
+        # v0.3.0 (P26): a hook may pass ``display`` — the evidence shown in the card's fenced
+        # block (redacted command / script hit line). Empty -> the historical synthetic label.
+        display_target=(display.strip()[:600] if isinstance(display, str) and display.strip()
+                        else f"<{tool_name}> (plugin approval rule)"),
+        approval_callback=approval_callback,
         subject=subject, advice="Find an alternative approach.",
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
         fail_closed_when_no_human=True,
