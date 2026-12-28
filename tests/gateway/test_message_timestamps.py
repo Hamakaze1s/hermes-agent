@@ -318,3 +318,34 @@ def test_compaction_summary_stays_unstamped_across_real_prune(tmp_path):
         store.close_all_db_handles()
     assert pruned
     assert first[0]["content"] == replay[0]["content"] == summary["content"]
+
+
+def test_compaction_summary_with_stored_timestamp_keeps_its_bytes():
+    from gateway.run import _build_gateway_agent_history
+
+    stored = (
+        "[Mon 2026-04-28 13:40:53 CEST] [CONTEXT COMPACTION — REFERENCE ONLY] Older summary."
+    )
+    summary = {"role": "user", "content": stored, "timestamp": _epoch(2026, 4, 28, 13, 50, 0),
+               "_compressed_summary": True}
+    history, _ = _build_gateway_agent_history([summary], inject_timestamps=True)
+
+    assert history[0]["content"] == stored
+
+
+def test_merged_summary_carrier_replays_verbatim():
+    from agent.context_compressor import (
+        SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
+    )
+    from gateway.run import _build_gateway_agent_history
+
+    carrier = (
+        f"{_MERGED_PRIOR_CONTEXT_HEADER}\n"
+        "[Mon 2026-04-28 13:40:53 CEST] a real user turn kept as tail carrier\n\n"
+        f"{_MERGED_SUMMARY_DELIMITER}\n\n{SUMMARY_PREFIX}\nMerged summary.\n\n{_SUMMARY_END_MARKER}"
+    )
+    row = {"role": "user", "content": carrier, "timestamp": _epoch(2026, 4, 28, 13, 45, 0),
+           "_compressed_summary": True}
+    history, _ = _build_gateway_agent_history([row], inject_timestamps=True)
+
+    assert history[0]["content"] == carrier
