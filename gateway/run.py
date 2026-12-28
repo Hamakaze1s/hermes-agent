@@ -1253,6 +1253,32 @@ def _has_replayable_sidecar(role: Any, content: Any, msg: dict[str, Any]) -> boo
     )
 
 
+_SYNTHETIC_REPLAY_PREFIXES = (
+    "[System:", "[System note:", "[CONTEXT", "[PRIOR CONTEXT", "[IMPORTANT: Background",
+    "[IMPORTANT: The user has invoked", "[IMPORTANT: You are running as a scheduled cron job",
+    "[Your active task list", "[Planning state preserved", "[ASYNC DELEGATION",
+    "[OUT-OF-BAND", "Cronjob Response:", "Gateway message origin",
+    "You've reached the maximum number of tool-calling iterations",
+)
+
+
+def _replay_verbatim_user_row(body: str) -> bool:
+    """True for user-role rows whose bytes were sent exactly as written (no injected timestamp).
+
+    Two families: a compression handoff (a standalone summary, or a carrier row the summary was
+    merged into — SessionDB drops the compressor's metadata flag, so the public content
+    classifier decides), and scaffolding the gateway/agent inserted mid-turn (background
+    notifications, async delegation results, steers, cron prompts, skill loads, system notes).
+    Stamping such a row only when the next turn rebuilds history from the DB rewrites an
+    already-sent message and breaks the prompt-cache prefix from that row onward.
+    """
+    from agent.context_compressor import ContextCompressor
+    return (
+        ContextCompressor.classify_summary_content(body) is not None
+        or body.lstrip().startswith(_SYNTHETIC_REPLAY_PREFIXES)
+    )
+
+
 def _build_gateway_agent_history(
     history: list[dict[str, Any]], *, channel_prompt: Optional[str] = None,
     inject_timestamps: bool = False) -> tuple[list[dict[str, Any]], Optional[str]]:
@@ -1289,12 +1315,14 @@ def _build_gateway_agent_history(
             agent_history.append(clean_msg)
         elif content or _has_replayable_sidecar(role, content, msg):
             replay_timestamp = msg.get("timestamp")
+            verbatim_row = False
             # Clean before rendering: a timestamp prefix hides recovery notes
             # from the startswith-based stripper. Retain an embedded original time.
             if role == "user":
                 if isinstance(content, str):
                     body, embedded_timestamp = _strip_msg_ts(content, tz=_msg_tz)
                     clean_body = _strip_auto_continue_noise(body)
+                    verbatim_row = _replay_verbatim_user_row(clean_body)
                     if clean_body != body:
                         content = clean_body
                         if embedded_timestamp is not None:
@@ -1303,7 +1331,7 @@ def _build_gateway_agent_history(
                     continue
             # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/replay_cleanup.py.
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
-            if inject_timestamps and role == "user" and isinstance(content, str):
+            if inject_timestamps and role == "user" and isinstance(content, str) and not verbatim_row:
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
                 # Preserve only a sidecar matching the complete rendered message,
                 # optionally followed by the normal context separator. Cleanup

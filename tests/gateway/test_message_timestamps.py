@@ -202,3 +202,84 @@ def test_build_history_injects_only_when_enabled():
     assert agent_history[0]["content"].endswith("hello")
     # Assistant message is never timestamped.
     assert agent_history[1]["content"] == "hi"
+
+
+def test_compaction_summary_replays_without_a_late_timestamp_prefix():
+    """A compression handoff is sent unstamped on the compressed turn; rebuilding history
+    from the DB must not prepend a timestamp only on the next turn (it would rewrite an
+    already-sent message and break the prompt-cache prefix)."""
+    from agent.context_compressor import SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from gateway.run import _build_gateway_agent_history
+
+    summary = f"{SUMMARY_PREFIX}\nEarlier work.\n\n{_SUMMARY_END_MARKER}"
+    history, _ = _build_gateway_agent_history(
+        [
+            {"role": "user", "content": summary, "timestamp": _epoch(2026, 4, 28, 13, 40, 53)},
+            {"role": "assistant", "content": "hi"},
+            {"role": "user", "content": "next step", "timestamp": _epoch(2026, 4, 28, 13, 41, 0)},
+        ],
+        inject_timestamps=True,
+    )
+
+    assert history[0]["content"] == summary
+    assert history[2]["content"].startswith("[")
+    assert history[2]["content"].endswith("next step")
+
+
+def test_already_stamped_compaction_summary_keeps_its_stored_bytes():
+    from agent.context_compressor import SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from gateway.run import _build_gateway_agent_history
+
+    stored = (
+        "[Mon 2026-04-28 13:40:53 CEST] " + SUMMARY_PREFIX + "\nOlder summary.\n\n"
+        + _SUMMARY_END_MARKER
+    )
+    history, _ = _build_gateway_agent_history(
+        [{"role": "user", "content": stored, "timestamp": _epoch(2026, 4, 28, 13, 50, 0)}],
+        inject_timestamps=True,
+    )
+
+    assert history[0]["content"] == stored
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[System: the active model for this chat has changed to deepseek-v4.1-flash]",
+        "[IMPORTANT: Background process proc_abc matched a completion condition]\noutput...",
+        "[ASYNC DELEGATION BATCH COMPLETE — 1 delegation finished]\nresult...",
+        "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once]\nhi\n[/OUT-OF-BAND USER MESSAGE]",
+        "[IMPORTANT: The user has invoked the \"forex-trading\" skill, indicating they want you to follow its instructions.]",
+        "[IMPORTANT: You are running as a scheduled cron job. There is no user present — you cannot ask questions.]",
+    ],
+)
+def test_synthetic_user_rows_replay_verbatim_with_timestamps_enabled(content):
+    """Scaffolding the gateway/agent inserts mid-turn was sent without a timestamp; the next
+    history rebuild must not stamp it (byte-identical prefix)."""
+    from gateway.run import _build_gateway_agent_history
+
+    history, _ = _build_gateway_agent_history(
+        [{"role": "user", "content": content, "timestamp": _epoch(2026, 4, 28, 13, 40, 53)}],
+        inject_timestamps=True,
+    )
+
+    assert history[0]["content"] == content
+
+
+def test_merged_summary_carrier_replays_verbatim():
+    from agent.context_compressor import (
+        SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
+    )
+    from gateway.run import _build_gateway_agent_history
+
+    carrier = (
+        f"{_MERGED_PRIOR_CONTEXT_HEADER}\n"
+        "[Mon 2026-04-28 13:40:53 CEST] a real user turn kept as tail carrier\n\n"
+        f"{_MERGED_SUMMARY_DELIMITER}\n\n{SUMMARY_PREFIX}\nMerged summary.\n\n{_SUMMARY_END_MARKER}"
+    )
+    history, _ = _build_gateway_agent_history(
+        [{"role": "user", "content": carrier, "timestamp": _epoch(2026, 4, 28, 13, 45, 0)}],
+        inject_timestamps=True,
+    )
+
+    assert history[0]["content"] == carrier
