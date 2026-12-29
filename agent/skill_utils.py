@@ -3,7 +3,6 @@ Import-light by design: no tool registry, CLI config, or provider resolution."""
 
 import ast
 import hashlib
-import json
 import logging
 import os
 import re
@@ -867,58 +866,6 @@ def extract_skill_description(frontmatter: dict[str, Any]) -> str:
 def is_skill_description_truncated_for_prompt(frontmatter: dict[str, Any]) -> bool:
     """True when the description will be truncated in the system prompt skill index."""
     return len(_normalize_skill_description(frontmatter)) > SKILL_PROMPT_DESC_LIMIT
-
-
-# Upper bound for the optional frontmatter ``brief`` shown on a names-only index line; long enough
-# for a trigger phrase, short enough that a brief can never stand in for the full description.
-SKILL_BRIEF_MAX_CHARS = 40
-
-
-def extract_skill_brief(frontmatter: dict[str, Any]) -> str:
-    """Short routing hint from the optional frontmatter ``brief`` field ('' when absent)."""
-    return _clip_brief(frontmatter.get("brief"))
-
-
-def get_skill_index_names_only() -> bool:
-    """``skills.index_names_only``: render the system-prompt skill index as names-only category
-    lines (each name carrying its optional ``brief`` in parentheses) instead of one row per skill
-    with its description. Off unless explicitly enabled; skills_list/skill_view keep full descriptions."""
-    val = _skills_cfg_get("index_names_only")
-    if isinstance(val, bool):
-        return val
-    if isinstance(val, str):
-        return val.strip().lower() in ("1", "true", "yes", "on")
-    return False
-
-
-SKILL_BRIEFS_FILENAME = ".skill_briefs.json"
-
-
-def _clip_brief(raw: Any) -> str:
-    if raw is None:
-        return ""
-    # Commas/brackets are list delimiters in the names-only line: fold them to spaces so a brief
-    # can never be mistaken for another skill name or for a nested hint.
-    brief = re.sub(r"[,，()（）]", " ", str(raw).strip().strip("'\""))
-    brief = " ".join(brief.split())
-    if len(brief) > SKILL_BRIEF_MAX_CHARS:
-        brief = brief[: SKILL_BRIEF_MAX_CHARS - 1].rstrip() + "…"
-    return brief
-
-
-def load_skill_briefs(skills_dir: Path) -> dict[str, str]:
-    """The optional sidecar ``<skills_dir>/.skill_briefs.json`` map (skill name -> short brief).
-
-    Kept beside the skills tree instead of editing SKILL.md so upstream/bundled skills never
-    conflict and SKILL.md size budgets stay untouched. Malformed entries are ignored."""
-    path = skills_dir / SKILL_BRIEFS_FILENAME
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):  # missing/unreadable or malformed JSON -> no briefs
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {str(k): v for k, v in ((k, _clip_brief(v)) for k, v in data.items()) if k and v}
 
 
 def iter_skill_index_files(skills_dir: Path, filename: str):
