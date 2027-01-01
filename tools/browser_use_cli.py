@@ -845,11 +845,11 @@ _HELPERS_DIGEST = (
     "capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is raw CDP — "
     "cdp('Accessibility.getFullAXTree')['nodes'] lists every element's role/name/backendDOMNodeId (filter "
     "in Python before printing; it is thousands of nodes), then cdp('DOM.getBoxModel', backendNodeId=n) "
-    "gives click coordinates. ensure_real_tab() recovers from a stale/internal tab; "
-    "close_tab(target=None) closes a tab (the current one unless passed a list_tabs() entry or targetId) — "
-    "after the first new_tab() reuse the tab with goto_url() instead of opening more; close extra tabs you "
-    "opened with close_tab(tab), and to finish navigate the tab you are on to about:blank with "
-    "goto_url('about:blank') rather than closing the tab you are on. Login walls: never guess "
+    "gives click coordinates. ensure_real_tab() is only for recovering from a stale-session error — on an "
+    "about:blank tab just call new_tab(url), which reuses the blank tab; never jump to another page. "
+    "close_tab(tab) closes a list_tabs() entry or targetId — close only tabs you opened this task. After the "
+    "first new_tab() reuse the tab with goto_url() instead of opening more; to finish, navigate the tab you "
+    "are on to about:blank with goto_url('about:blank') rather than closing it. Login walls: never guess "
     "credentials; see the vault note below if present, otherwise stop and ask the user."
 )
 
