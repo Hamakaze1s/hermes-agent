@@ -847,8 +847,9 @@ _HELPERS_DIGEST = (
     "in Python before printing; it is thousands of nodes), then cdp('DOM.getBoxModel', backendNodeId=n) "
     "gives click coordinates. ensure_real_tab() recovers from a stale/internal tab; "
     "close_tab(target=None) closes a tab (the current one unless passed a list_tabs() entry or targetId) — "
-    "after the first new_tab() reuse the tab with goto_url() instead of opening more, and close tabs you "
-    "opened once the task no longer needs them. Login walls: never guess "
+    "after the first new_tab() reuse the tab with goto_url() instead of opening more; close extra tabs you "
+    "opened with close_tab(tab), and to finish navigate the tab you are on to about:blank with "
+    "goto_url('about:blank') rather than closing the tab you are on. Login walls: never guess "
     "credentials; see the vault note below if present, otherwise stop and ask the user."
 )
 
